@@ -214,6 +214,8 @@ pytest -q
 - callback ownership و flow کامل bot با API/downloader ساختگی.
 - HTTPX JSON payload، fallback و 429 بدون retry کور.
 - auth worker، dispatch remote، completion idempotent، لغو remote، آپلود مستقیم worker و cleanup.
+- redaction token تلگرام و secrets در logهای HTTPX/application.
+- startup smoke test برای entry point اصلی و جلوگیری از regressionهای import در `bot.main()`.
 - integration محلی دو server با HTTP واقعی و Telegram/downloader ساختگی.
 - **دانلود واقعی محلی MP4 با yt-dlp**، extraction metadata، MP3 با FFmpeg و clip با FFmpeg.
 

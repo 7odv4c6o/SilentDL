@@ -19,6 +19,7 @@ from typing import Any
 from .config import Settings
 from .database import Database
 from .downloader import DownloadCancelled, Downloader, ExtractionError, FileTooLarge
+from .logging_utils import configure_logging
 from .models import DownloadResult, FormatOption, Job, UserSettings, VideoMetadata
 from .rich_ui import Button, RichMessageBuilder as ui, Screen, button, esc
 from .screens import (

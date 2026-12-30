@@ -135,3 +135,27 @@ def test_bot_end_to_end_cache_and_ownership(tmp_path: Path, monkeypatch) -> None
         await bot.api.close()
 
     asyncio.run(run())
+
+
+def test_main_startup_smoke(tmp_path: Path, monkeypatch) -> None:
+    events: list[str] = []
+
+    class FakeBot:
+        def __init__(self, settings: Settings) -> None:
+            self.stopping = asyncio.Event()
+            self.stopping.set()
+
+        async def run(self) -> None:
+            events.append("run")
+
+        async def stop(self) -> None:
+            events.append("stop")
+
+    monkeypatch.setattr(bot_module, "SilentDLBot", FakeBot)
+    settings = Settings(
+        bot_token="test",
+        database_path=tmp_path / "startup.db",
+        temp_directory=tmp_path / "tmp",
+    )
+    asyncio.run(bot_module.main(settings))
+    assert events == ["run"]
