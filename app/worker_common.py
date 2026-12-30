@@ -60,6 +60,7 @@ class WorkerHttpClient:
             method,
             self.base_url + path,
             json=payload,
+            timeout=120 if path == "/api/v1/probe" else self._client.timeout,
             headers={"Authorization": f"Bearer {self.token}"},
         )
         if response.status_code >= 400:

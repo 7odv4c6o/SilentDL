@@ -1,4 +1,5 @@
-httpx>=0.27,<1
-yt-dlp>=2026.12.12
+httpx[socks]>=0.27,<1
+yt-dlp[default]>=2026.12.12
+deno>=2.6,<3
 python-dotenv>=1.0,<2
 imageio-ffmpeg>=0.5,<1

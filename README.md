@@ -88,8 +88,8 @@ SilentDL/
 
 ```bash
 pixi add -e python-dev --pypi \
-  "httpx>=0.27,<1" \
-  "yt-dlp>=2026.12.12" \
+  "httpx[socks]>=0.27,<1" \
+  "yt-dlp[default]>=2026.12.12" "deno>=2.6,<3" \
   "python-dotenv>=1.0,<2" \
   "imageio-ffmpeg>=0.5,<1"
 pixi run -e python-dev python -c "import httpx, yt_dlp, dotenv, imageio_ffmpeg; print('dependencies OK')"
@@ -136,7 +136,7 @@ pixi run -e python-dev silentdl
 
 ```bash
 sudo apt update
-sudo apt install -y python3.12 python3.12-venv ffmpeg ffprobe
+sudo apt install -y python3.12 python3.12-venv ffmpeg
 cd SilentDL
 python3.12 -m venv .venv
 source .venv/bin/activate
@@ -290,7 +290,7 @@ curl -sS https://your-altare-app.example/health
 
 ### جریان واقعی job
 
-1. UpPCoder metadata و job را در SQLite ثبت می‌کند.
+1. ابتدا Altare از مسیر احراز هویت شده `/api/v1/probe` کیفیت‌ها را بررسی می‌کند. سپس UpPCoder اطلاعات و درخواست را در SQLite ثبت می‌کند.
 2. UpPCoder payload را با `Authorization: Bearer ...` به Altare می‌فرستد.
 3. Altare با yt-dlp/FFmpeg دانلود و پردازش می‌کند و فایل را مستقیم با `sendVideo`/`sendDocument`/`sendAudio` به تلگرام آپلود می‌کند.
 4. Altare فایل موقت خود را پاک می‌کند و فقط file_id و نتیجه کوچک را به `/api/v1/worker/complete` در UpPCoder گزارش می‌دهد.

@@ -223,7 +223,8 @@ def preferred_format(formats: Sequence[FormatOption], quality: str) -> FormatOpt
 def _format_button(job: Job, index: int, option: FormatOption, preferred: bool = False) -> Button:
     size = option.size_label()
     label = option.label + (f" • {size}" if size else "")
-    return button(label, f"fmt:{job.id}:{index}", "success" if preferred else "primary")
+    action = "audiofmt" if option.kind == "audio" else "fmt"
+    return button(label, f"{action}:{job.id}:{index}", "success" if preferred else "primary")
 
 
 def quality_screen(job: Job, metadata: VideoMetadata, *, allow_adult: bool = False) -> Screen:
@@ -231,7 +232,7 @@ def quality_screen(job: Job, metadata: VideoMetadata, *, allow_adult: bool = Fal
         return playlist_screen(job, metadata)
     body_parts = [ui.heading("🎬 " + metadata.title)]
     media_parts: list[Any] = []
-    if metadata.thumbnail_url:
+    if metadata.thumbnail_url and (metadata.age_limit or 0) < 18:
         try:
             url_syntax(metadata.thumbnail_url, allow_adult=allow_adult)
         except ValueError:
@@ -246,6 +247,8 @@ def quality_screen(job: Job, metadata: VideoMetadata, *, allow_adult: bool = Fal
         body_parts.append(ui.details("📝 توضیحات", ui.paragraph(metadata.description)))
     body_parts.append(ui.heading("📥 کیفیت مورد نظرت رو انتخاب کن"))
     options = metadata.formats
+    if options and not any(x.kind == "video" for x in options):
+        body_parts.append(ui.paragraph("فقط صدا قابل دریافت است. سقف حجم، نصب FFmpeg و دسترسی به فرمت‌های تصویر را بررسی کنید."))
     page_size = 8
     page_count = max(1, (len(options) + page_size - 1) // page_size)
     job.page = max(0, min(job.page, page_count - 1))

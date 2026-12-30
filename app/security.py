@@ -18,6 +18,10 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 
+class SafeMessage(Exception):
+    """Only for locally curated messages, never raw upstream errors."""
+
+
 class UnsafeURLError(ValueError):
     pass
 
@@ -82,7 +86,7 @@ def url_syntax(raw: str, *, allow_adult: bool = False) -> str:
     if _local_host_blocked(host):
         raise UnsafeURLError("دسترسی به میزبان‌های داخلی مجاز نیست")
     if _adult_host(host) and not allow_adult:
-        raise UnsafeURLError("این منبع در تنظیمات ربات مجاز نیست")
+        raise UnsafeURLError("این منبع در تنظیمات غیرفعال است. مدیر باید ENABLE_ADULT_SOURCES را روی ربات و در صورت استفاده روی Worker بررسی کند.")
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -217,12 +221,24 @@ def adult_url(raw: str) -> bool:
 
 def public_error(exc: Exception) -> str:
     """Never expose a token, signed URL, stack trace, or raw server response."""
+    if isinstance(exc, (SafeMessage, UnsafeURLError)):
+        return str(exc)
     text = str(exc).lower()
-    if any(word in text for word in ("private", "sign in", "login", "age", "drm")):
+    if "certificate_verify_failed" in text or "certificate verify failed" in text:
+        return "گواهی TLS منبع تأیید نشد. ساعت و گواهی‌های CA سرور را بررسی کنید."
+    if "not a bot" in text or "not a robot" in text:
+        return "سایت برای درخواست سرور تأیید انسانی می‌خواهد."
+    if any(x in text for x in ("javascript runtime", "challenge solving", "signature extraction", "n challenge")):
+        return "اجرای جاوااسکریپت منبع ناموفق بود. نصب Deno و yt-dlp-ejs را بررسی کنید."
+    if "requested format" in text:
+        return "کیفیت انتخابی دیگر در دسترس نیست. لینک را دوباره بررسی کنید."
+    if "ffmpeg" in text:
+        return "پردازش رسانه ناموفق بود. نصب FFmpeg را بررسی کنید."
+    if any(word in text for word in ("private", "sign in", "login", "age-restricted", "age restricted", "drm")):
         return "ویدیو خصوصی است یا برای مشاهده به ورود/مجوز نیاز دارد."
     if any(word in text for word in ("404", "not found", "deleted", "unavailable")):
         return "ویدیو پیدا نشد یا از منبع حذف شده است."
-    if any(word in text for word in ("403", "forbidden", "rate", "429")):
+    if any(word in text for word in ("403", "forbidden", "rate limit", "429")):
         return "سایت منبع درخواست را محدود یا رد کرده است؛ کمی بعد تلاش کنید."
     if any(word in text for word in ("timeout", "network", "connection")):
         return "ارتباط با سایت منبع برقرار نشد؛ لطفاً دوباره تلاش کنید."

@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import shutil
+from urllib.parse import urlsplit, parse_qs
 import subprocess
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ import yt_dlp
 from yt_dlp.utils import DownloadError
 
 from .models import DownloadResult, FormatOption, SubtitleOption, VideoMetadata
-from .security import download_public_file, public_error, safe_filename
+from .security import validate_url, SafeMessage, adult_url, download_public_file, public_error, safe_filename
 
 log = logging.getLogger("silentdl.downloader")
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -34,7 +35,7 @@ class FileTooLarge(Exception):
     pass
 
 
-class ExtractionError(Exception):
+class ExtractionError(SafeMessage):
     pass
 
 
@@ -59,8 +60,8 @@ def find_ffprobe() -> str | None:
 
 def _number(value: Any) -> int | None:
     try:
-        return int(value) if value is not None else None
-    except (TypeError, ValueError):
+        return int(float(value)) if value is not None else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -132,6 +133,7 @@ class Downloader:
         self.max_bytes = int(max_file_size_mb * 1024 * 1024)
         self.cookies_file = cookies_file
         self.allow_adult = allow_adult
+        self.recheck_dns = False
         self.age_limit = age_limit
         self.download_timeout = download_timeout
         self.ffmpeg = find_ffmpeg()
@@ -162,6 +164,15 @@ class Downloader:
                 "Accept-Language": "en-US,en;q=0.9",
             },
         }
+        runtime = shutil.which("deno")
+        if not runtime:
+            try:
+                from deno import find_deno_bin
+                runtime = find_deno_bin()
+            except (ImportError, OSError, RuntimeError):
+                runtime = None
+        if runtime:
+            opts["js_runtimes"] = {"deno": {"path": str(runtime)}}
         if self.ffmpeg:
             opts["ffmpeg_location"] = self.ffmpeg
         if self.cookies_file and Path(self.cookies_file).is_file():
@@ -179,7 +190,10 @@ class Downloader:
         progressive: list[dict[str, Any]] = []
         video_only: list[dict[str, Any]] = []
         audio_only: list[dict[str, Any]] = []
+        oversized = False
         for item in raw_formats:
+            if isinstance(item, dict) and (item.get("has_drm") is True or item.get("ext") == "mhtml"):
+                continue
             if not isinstance(item, dict) or not item.get("format_id"):
                 continue
             if any(item.get(key) is None and info.get(key) is not None for key in ("width", "height", "fps", "duration")):
@@ -228,7 +242,9 @@ class Downloader:
                 else:
                     size = None
                     approximate = False
-            if size is not None and size > self.max_bytes:
+            nonlocal oversized
+            if size is not None and size > self.max_bytes and not approximate:
+                oversized = True
                 return
             height = _number(item.get("height"))
             width = _number(item.get("width"))
@@ -274,10 +290,13 @@ class Downloader:
             add(item)
         # Separate video/audio is only offered when FFmpeg can really merge it.
         if self.ffmpeg and video_only and audio_only:
-            best_audio = audio_only[0]
-            for item in video_only[:32]:
-                selector = f"{item['format_id']}+{best_audio['format_id']}"
-                add(item, selector=selector, paired=best_audio)
+            for item in video_only:
+                audios = sorted(audio_only, key=lambda a: item.get("ext") == "mp4" and a.get("ext") != "m4a")
+                for track in audios:
+                    before = len(options)
+                    add(item, selector=f"{item['format_id']}+{track['format_id']}", paired=track)
+                    if len(options) > before:
+                        break
         for item in audio_only:
             add(item, audio=True)
         # A progressive MP4 can also be the audio source: FFmpegExtractAudio
@@ -305,6 +324,10 @@ class Downloader:
                 "duration": _number(entry.get("duration")),
             })
         if not options and not entries:
+            if oversized:
+                raise ExtractionError(f"حجم همه فرمت‌ها از سقف {self.max_bytes // 1048576} مگابایت بیشتر است.")
+            if video_only and audio_only and not self.ffmpeg:
+                raise ExtractionError("برای ترکیب تصویر و صدا FFmpeg لازم است.")
             raise ExtractionError("هیچ فرمت قابل دانلودی در metadata پیدا نشد")
         return VideoMetadata(
             url=url,
@@ -325,7 +348,7 @@ class Downloader:
             subtitles=subtitles,
             availability=str(info.get("availability") or "public"),
             is_private=bool(info.get("is_private")),
-            age_limit=_number(info.get("age_limit")),
+            age_limit=18 if adult_url(url) else _number(info.get("age_limit")),
             playlist_count=len(entries),
             playlist_entries=entries,
         )
@@ -336,7 +359,8 @@ class Downloader:
         opts["skip_download"] = True
         # Flat playlist entries keep metadata extraction bounded; a normal
         # single-video extractor response still contains its formats.
-        opts["noplaylist"] = False
+        page = urlsplit(url)
+        opts["noplaylist"] = bool(parse_qs(page.query).get("v") or page.hostname == "youtu.be" or page.path.startswith("/shorts/"))
         opts["extract_flat"] = "in_playlist"
         opts["playlistend"] = 100
         try:
@@ -369,7 +393,7 @@ class Downloader:
             if candidate.is_file() and candidate.stat().st_size > 0:
                 return candidate
         ignored = {".part", ".ytdl", ".srt", ".vtt", ".jpg", ".jpeg", ".webp", ".png"}
-        files = [p for p in outdir.rglob("*") if p.is_file() and p.suffix.lower() not in ignored and not p.name.endswith(".part")]
+        files = [p for p in outdir.rglob("*") if p.is_file() and not re.search(r"\.f[^.]+\.[^.]+$", p.name) and p.suffix.lower() not in ignored and not p.name.endswith(".part")]
         if not files:
             return None
         return max(files, key=lambda p: (p.stat().st_mtime, p.stat().st_size))
@@ -471,6 +495,8 @@ class Downloader:
     ) -> DownloadResult:
         if isinstance(option, dict):
             option = FormatOption(**{k: v for k, v in option.items() if k in FormatOption.__dataclass_fields__})
+        if self.recheck_dns:
+            validate_url(url, allow_adult=self.allow_adult)
         selector = option.selector or option.format_id
         if not selector:
             raise ExtractionError("شناسه فرمت پایدار در metadata وجود ندارد؛ دوباره probe کنید")
@@ -504,7 +530,7 @@ class Downloader:
             # MP4-compatible, keep the original quality in Matroska and let the
             # uploader use sendDocument instead of transcoding silently.
             mp4_codecs = {"avc1", "h264", "mp4a", "aac", "none", "unknown"}
-            compatible = str(option.video_codec or "unknown").lower() in mp4_codecs and str(option.audio_codec or "unknown").lower() in mp4_codecs
+            compatible = str(option.video_codec or "unknown").lower().split(".")[0] in mp4_codecs and str(option.audio_codec or "unknown").lower().split(".")[0] in mp4_codecs
             if option.ext.lower() not in {"mp4", "m4v", "mov"}:
                 compatible = False
             opts["merge_output_format"] = "mp4" if compatible else "mkv"
@@ -513,18 +539,21 @@ class Downloader:
             self._check_cancel(cancel_event)
             if time.monotonic() - started_at > self.download_timeout:
                 raise ExtractionError("زمان مجاز دانلود به پایان رسید")
-            total = info.get("total_bytes") or info.get("total_bytes_estimate")
+            total = max(info.get("total_bytes") or 0, info.get("downloaded_bytes") or 0)
             if total and int(total) > self.max_bytes:
                 raise FileTooLarge("حجم فرمت انتخابی از حد مجاز سرور بیشتر است")
             if on_progress:
                 on_progress(info)
 
         opts["progress_hooks"] = [hook]
+        opts["skip_unavailable_fragments"] = False
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=True)
                 self._check_cancel(cancel_event)
                 path = self._output_file(outdir, info or {}, ydl)
+                if not info:
+                    raise ExtractionError("دانلود کامل نشد. سقف حجم فایل و کیفیت انتخابی را بررسی کنید.")
                 if path is None:
                     raise ExtractionError("فایل دانلودشده پیدا نشد")
                 if path.stat().st_size > self.max_bytes:

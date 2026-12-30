@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+from dataclasses import asdict
 import json
 import logging
 import re
@@ -25,7 +26,7 @@ from .config import Settings
 from .downloader import DownloadCancelled, Downloader, FileTooLarge
 from .logging_utils import configure_logging
 from .models import DownloadResult, FormatOption, Job, UserSettings, VideoMetadata
-from .security import public_error, sanitize_log_value, url_syntax
+from .security import public_error, sanitize_log_value, url_syntax, validate_url_async
 from .telegram import TelegramClient, TelegramError
 from .worker_common import (
     WorkerAPIError,
@@ -73,6 +74,7 @@ class AltareWorker:
             allow_adult=settings.enable_adult_sources,
             download_timeout=settings.download_timeout,
         )
+        self.downloader.recheck_dns = True
         self.main_client = WorkerHttpClient(settings.main_api_url, settings.worker_api_token)
         self.settings.temp_directory.mkdir(parents=True, exist_ok=True)
         self.semaphore = asyncio.Semaphore(max(1, settings.max_concurrent_downloads))
@@ -105,6 +107,18 @@ class AltareWorker:
         except ValueError as exc:
             raise WorkerAPIError(400, "invalid job URL") from exc
         return job, metadata, settings
+
+    async def handle_probe(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.stopping.is_set():
+            raise WorkerAPIError(503, "worker is stopping")
+        async with self.semaphore:
+            try:
+                url = await validate_url_async(payload.get("url", ""), allow_adult=self.settings.enable_adult_sources)
+                metadata = await self.downloader.probe_async(url)
+                return {"metadata": asdict(metadata)}
+            except Exception as exc:
+                log.warning("worker probe failed (%s)", type(exc).__name__)
+                return {"error": public_error(exc)}
 
     async def handle_download(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.stopping.is_set():
@@ -334,7 +348,7 @@ class AltareWorker:
                     self._json(404, {"error": "not found"})
 
             def do_POST(self) -> None:
-                if self.path != "/api/v1/download":
+                if self.path not in {"/api/v1/download", "/api/v1/probe"}:
                     self._json(404, {"error": "not found"})
                     return
                 if not service.authorized(self.headers):
@@ -351,8 +365,10 @@ class AltareWorker:
                     self._json(400, {"error": "invalid request"})
                     return
                 try:
-                    future = asyncio.run_coroutine_threadsafe(service.handle_download(payload), service.loop)
-                    result = future.result(timeout=15)
+                    probe = self.path == "/api/v1/probe"
+                    action = service.handle_probe if probe else service.handle_download
+                    future = asyncio.run_coroutine_threadsafe(action(payload), service.loop)
+                    result = future.result(timeout=110 if probe else 15)
                 except WorkerAPIError as exc:
                     self._json(exc.status_code, {"error": safe_worker_message(exc.message)})
                 except (concurrent.futures.TimeoutError, RuntimeError):
@@ -360,7 +376,7 @@ class AltareWorker:
                 except Exception:
                     self._json(400, {"error": "invalid worker request"})
                 else:
-                    self._json(202, result)
+                    self._json(200 if probe else 202, result)
 
             def log_message(self, *_args: Any) -> None:
                 return

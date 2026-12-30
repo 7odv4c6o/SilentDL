@@ -113,6 +113,7 @@ class SilentDLBot:
             allow_adult=settings.enable_adult_sources,
             download_timeout=settings.download_timeout,
         )
+        self.downloader.recheck_dns = True
         self.settings.temp_directory.mkdir(parents=True, exist_ok=True)
         self.jobs: dict[str, Job] = {}
         self.metadata_cache: dict[str, VideoMetadata] = {}
@@ -307,11 +308,25 @@ class SilentDLBot:
         if not job or job.status in _TERMINAL:
             return
         try:
-            job.url = await validate_url_async(job.url, allow_adult=self.settings.enable_adult_sources)
+            if self.worker_client is None:
+                job.url = await validate_url_async(job.url, allow_adult=self.settings.enable_adult_sources)
+            else:
+                job.url = url_syntax(job.url, allow_adult=self.settings.enable_adult_sources)
             job.status = "probing"
             await self._save(job)
             await self._edit_job(job, status_screen(job))
-            metadata = await self.downloader.probe_async(job.url)
+            if self.worker_client is None:
+                metadata = await self.downloader.probe_async(job.url)
+            else:
+                try:
+                    reply = await self.worker_client.request("POST", "/api/v1/probe", {"url": job.url})
+                except (httpx.HTTPError, WorkerAPIError) as exc:
+                    raise ExtractionError("بررسی لینک در Altare انجام نشد. نسخه و تنظیمات اتصال هر دو سرویس را بررسی کنید.") from exc
+                if reply.get("error"):
+                    raise ExtractionError(safe_worker_message(reply["error"]))
+                metadata = VideoMetadata.from_dict(reply["metadata"])
+            if job.cancel_event.is_set() or job.status in _TERMINAL:
+                return
             self.metadata_cache[job.id] = metadata
             job.metadata = metadata.public_dict()
             user_settings = await self.db.get_settings(job.user_id)
@@ -993,7 +1008,8 @@ class SilentDLBot:
             option = metadata.formats[index]
             if option.kind != "video":
                 return
-            if option.size_bytes is not None and option.size_bytes > self.settings.upload_limit_mb * 1024 * 1024:
+            if (not self.settings.remote_downloads and not option.size_is_approx and
+                    option.size_bytes is not None and option.size_bytes > self.settings.upload_limit_mb * 1024 * 1024):
                 await self._edit_callback(callback, error_screen(job, "این فرمت از حد مجاز بزرگ‌تر است؛ فرمت دیگری انتخاب کنید."))
                 return
             job.selected = asdict(option)
@@ -1055,7 +1071,7 @@ class SilentDLBot:
                 return
             if codec != "mp3":
                 bitrate = 0
-            if codec != "original" and not self.downloader.ffmpeg:
+            if codec != "original" and not self.settings.remote_downloads and not self.downloader.ffmpeg:
                 await self._edit_callback(callback, error_screen(job, "FFmpeg برای تبدیل صدا نصب نیست؛ کیفیت اصلی را انتخاب کنید."))
                 return
             selected = dict(job.audio_option)
