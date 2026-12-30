@@ -23,6 +23,7 @@ import httpx
 
 from .config import Settings
 from .downloader import DownloadCancelled, Downloader, FileTooLarge
+from .logging_utils import configure_logging
 from .models import DownloadResult, FormatOption, Job, UserSettings, VideoMetadata
 from .security import public_error, sanitize_log_value, url_syntax
 from .telegram import TelegramClient, TelegramError
@@ -400,7 +401,10 @@ async def main(settings: Settings | None = None) -> None:
         logging.basicConfig(level=logging.INFO)
         logging.critical("configuration error: %s", exc)
         raise SystemExit(1) from exc
-    logging.basicConfig(level=getattr(logging, settings.log_level, logging.INFO), format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+    configure_logging(
+        getattr(logging, settings.log_level, logging.INFO),
+        secrets=(settings.bot_token, settings.worker_api_token),
+    )
     worker = AltareWorker(settings)
     try:
         await worker.run()

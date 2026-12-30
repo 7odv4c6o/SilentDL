@@ -84,13 +84,18 @@ SilentDL/
 
 ### ۳. نصب وابستگی‌ها
 
+در app UpPCoder که `pixi.toml` ساخت platform دارد، از working directory پروژه اجرا کن:
+
 ```bash
-cd SilentDL
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+pixi add -e python-dev --pypi \
+  "httpx>=0.27,<1" \
+  "yt-dlp>=2026.12.12" \
+  "python-dotenv>=1.0,<2" \
+  "imageio-ffmpeg>=0.5,<1"
+pixi run -e python-dev python -c "import httpx, yt_dlp, dotenv, imageio_ffmpeg; print('dependencies OK')"
 ```
 
-`imageio-ffmpeg` یک باینری FFmpeg برای محیط‌هایی که FFmpeg سیستم ندارند فراهم می‌کند. برای metadata دقیق‌تر، `ffprobe` را نیز روی Ubuntu نصب کنید.
+`imageio-ffmpeg` یک باینری FFmpeg برای محیط‌هایی که FFmpeg سیستم ندارند فراهم می‌کند. برای metadata دقیق‌تر، `ffprobe` را نیز روی Ubuntu نصب کنید. اگر project خودت `pixi.toml` دارد، آن را روی manifest ساخت platform بازنویسی نکن؛ طبق راهنمای Pixi، project را در فولدر جدا clone/install کن.
 
 ### ۴. متغیرهای محیطی
 
@@ -112,28 +117,18 @@ PORT=8000
 
 ### ۵. اجرا
 
-در terminal یا startup command مقدار زیر را قرار دهید:
+اگر task با این نام وجود ندارد، برای تست foreground بساز و اجرا کن:
 
 ```bash
-python run.py
+pixi task add -e python-dev silentdl "python run.py"
+pixi run -e python-dev silentdl
 ```
 
-یا:
-
-```bash
-python -m app.main
-```
-
-قبل از اجرا `pip install -r requirements.txt` را یک‌بار اجرا کنید. در session پایدار UpPCoder اجرا کنید. health endpoint روی پورت `PORT` پاسخ `200 OK` و JSON status می‌دهد. بعد از اجرا `/start` را در تلگرام بفرستید.
+برای auto-start، startup command platform را طبق تنظیمات UpPCoder به همین entry point وصل کن؛ taskهای `init` و `start` ساخت platform را کورکورانه overwrite نکن. health endpoint روی پورت `PORT` پاسخ `200 OK` و JSON status می‌دهد. بعد از اجرا `/start` را در تلگرام بفرست.
 
 ### ۶. به‌روزرسانی yt-dlp
 
-به صورت دوره‌ای (مثلاً هفتگی):
-
-```bash
-pip install -U yt-dlp imageio-ffmpeg
-# سپس process را restart کنید
-```
+به صورت دوره‌ای نسخه `yt-dlp` و `imageio-ffmpeg` را در `requirements.txt` و environment Pixi به‌روز کن، commit/deploy کن و process را restart کن.
 
 ---
 
@@ -194,7 +189,7 @@ MAX_FILE_SIZE_MB=2000
 - DNS همه answerها بررسی می‌شود و redirectهای فایل‌های metadata مجدداً اعتبارسنجی می‌شوند.
 - metadata و thumbnail/subtitle با streaming و سقف حجم دانلود می‌شوند، نه با بارگذاری نامحدود در RAM.
 - تمام متن‌های پویا در Rich HTML escape می‌شوند؛ callback data حداکثر ۶۴ بایت است.
-- توکن در log چاپ نمی‌شود؛ URLهای امضاشده و مقادیر حساس redact می‌شوند.
+- token تلگرام، مقادیر `Bearer` و مقادیر حساس در logهای application و HTTPX با logging filter redact می‌شوند؛ URLهای امضاشده نیز sanitized می‌شوند.
 - metadata زنده برای UI در حافظه است، اما URLهای signed/thumbnail/playlist در دیتابیس ذخیره نمی‌شوند. jobهای موقت پس از TTL پاک می‌شوند.
 - Cache فقط برای metadata public و بدون محدودیت سنی/خصوصی انجام می‌شود؛ محتوای خصوصی بین کاربران share نمی‌شود.
 - `shell=True` استفاده نمی‌شود و ورودی کاربر مستقیماً در command اجرا نمی‌شود.
@@ -262,19 +257,34 @@ PORT=8000
 
 `DOWNLOAD_WORKER_URL` آدرس base Altare است، نه آدرس کامل endpoint.
 
+### ساخت Altare App Hosting (worker)
+
+1. در Altare console، **Apps → New app → GitHub repository** را انتخاب کن و همین repository و branch را وصل کن.
+2. **Root directory** را همان مسیری بگذار که `run.py` و `requirements.txt` در آن هستند.
+3. runtime را **Python 3.12 یا 3.13** انتخاب کن. install command: `python -m pip install -r requirements.txt`، build command خالی، start command: `python run.py` و health check path: `/health`.
+4. Altare مقدار `PORT` را به app می‌دهد. مقدار `8000` را روی Altare hard-code نکن؛ کد روی `0.0.0.0` و مقدار `PORT` گوش می‌دهد.
+
 ### تنظیم Altare (worker)
 
 ```env
 BOT_MODE=worker
 MAIN_API_URL=https://your-uppcoder-app.example
-WORKER_API_TOKEN=<same shared secret>
-BOT_TOKEN=<same Telegram bot token>
-PORT=8000
+WORKER_API_TOKEN=<same long random shared secret>
+BOT_TOKEN=<new Telegram bot token after rotation>
 TEMP_DIRECTORY=/tmp/silentdl
 MAX_CONCURRENT_DOWNLOADS=1
+ENABLE_ADULT_SOURCES=false
+# PORT is supplied by Altare; do not override it with 8000.
 ```
 
-`MAIN_API_URL` آدرس base UpPCoder است. هر دو طرف را با `python run.py` اجرا کنید. در production فقط HTTPS استفاده کنید؛ HTTP loopback فقط برای تست محلی مجاز است.
+`MAIN_API_URL` آدرس base عمومی UpPCoder است، بدون query string و بدون `_gate_code`. بعد از deploy، health worker را بررسی کن:
+
+```bash
+curl -sS https://your-altare-app.example/health
+# {"status":"ok","app":"SilentDL-worker"}
+```
+
+سپس روی UpPCoder `REMOTE_DOWNLOADS=true` و `DOWNLOAD_WORKER_URL` را به آدرس base HTTPS همین Altare app تنظیم و main را restart کن. هر دو طرف با `python run.py` اجرا می‌شوند؛ UpPCoder از environment Pixi و Altare از install command Python استفاده می‌کند. در production فقط HTTPS استفاده کنید؛ HTTP loopback فقط برای تست محلی مجاز است.
 
 ### جریان واقعی job
 

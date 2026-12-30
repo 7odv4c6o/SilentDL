@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
+from app.logging_utils import RedactingFilter, configure_logging
 from app.rich_ui import Button, Screen
 from app.telegram import TelegramClient, TelegramError
 
@@ -94,3 +96,34 @@ def test_file_id_is_sent_as_file_id_not_opened_as_path() -> None:
         assert requests[0].headers["content-type"].startswith("application/x-www-form-urlencoded")
         await client.close()
     asyncio.run(run())
+
+
+def test_http_logs_redact_telegram_token(caplog) -> None:
+    configure_logging(logging.INFO, secrets=("secret-token",))
+    caplog.set_level(logging.INFO, logger="httpx")
+
+    async def run() -> None:
+        client = TelegramClient("secret-token")
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"ok": True, "result": {}})
+            )
+        )
+        await client.call("getMe")
+        await client.close()
+
+    asyncio.run(run())
+    assert "secret-token" not in caplog.text
+    assert "/bot[redacted]/getMe" in caplog.text
+
+
+def test_log_filter_redacts_bearer_and_assignment_secrets() -> None:
+    record = logging.LogRecord(
+        "silentdl.test", logging.INFO, __file__, 1,
+        "Authorization: Bearer shared-secret; token=another-secret", (), None,
+    )
+    RedactingFilter(("shared-secret", "another-secret")).filter(record)
+    assert "shared-secret" not in record.getMessage()
+    assert "another-secret" not in record.getMessage()
+    assert "Bearer [redacted]" in record.getMessage()
