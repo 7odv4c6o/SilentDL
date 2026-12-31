@@ -7,6 +7,7 @@ user input.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import re
@@ -20,6 +21,7 @@ from typing import Any, Callable, Iterable
 import yt_dlp
 from yt_dlp.utils import DownloadError
 
+from .source import category, explain, supports_page, public_info
 from .models import DownloadResult, FormatOption, SubtitleOption, VideoMetadata
 from .security import validate_url, SafeMessage, adult_url, download_public_file, public_error, safe_filename
 
@@ -159,10 +161,6 @@ class Downloader:
             "overwrites": True,
             "noplaylist": True,
             "age_limit": self.age_limit,
-            "http_headers": {
-                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
-                "Accept-Language": "en-US,en;q=0.9",
-            },
         }
         runtime = shutil.which("deno")
         if not runtime:
@@ -175,8 +173,15 @@ class Downloader:
             opts["js_runtimes"] = {"deno": {"path": str(runtime)}}
         if self.ffmpeg:
             opts["ffmpeg_location"] = self.ffmpeg
-        if self.cookies_file and Path(self.cookies_file).is_file():
-            opts["cookiefile"] = self.cookies_file
+        if self.cookies_file:
+            try:
+                # A separate in-memory jar for every job, including read-only mounts.
+                raw = Path(self.cookies_file).read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as exc:
+                raise ExtractionError("[SESSION] فایل نشست روی این سرویس قابل خواندن نیست.") from exc
+            if not raw.startswith(("# Netscape HTTP Cookie File", "# HTTP Cookie File")):
+                raise ExtractionError("[SESSION] قالب فایل نشست معتبر نیست.")
+            opts["cookiefile"] = io.StringIO(raw)
         return opts
 
     def _check_cancel(self, cancel_event: asyncio.Event | None) -> None:
@@ -347,7 +352,7 @@ class Downloader:
             formats=options,
             subtitles=subtitles,
             availability=str(info.get("availability") or "public"),
-            is_private=bool(info.get("is_private")),
+            is_private=bool(self.cookies_file or info.get("is_private")),
             age_limit=18 if adult_url(url) else _number(info.get("age_limit")),
             playlist_count=len(entries),
             playlist_entries=entries,
@@ -372,8 +377,22 @@ class Downloader:
         except ExtractionError:
             raise
         except (DownloadError, OSError, ValueError) as exc:
-            log.warning("probe failed (%s)", type(exc).__name__)
-            raise ExtractionError(public_error(exc)) from exc
+            code = category(exc)
+            inner = getattr(exc, "exc_info", None)
+            kind = type(inner[1]).__name__ if inner and inner[1] else type(exc).__name__
+            log.warning("probe failed code=%s exception=%s yt-dlp=%s", code, kind, self.version())
+            if code == "PARSE" and self.allow_adult and supports_page(url):
+                return self._metadata(self._public_page(url), url)
+            raise ExtractionError(explain(exc)) from exc
+
+    @staticmethod
+    def _public_page(url):
+        try:
+            return public_info(url)
+        except SafeMessage:
+            raise
+        except Exception as exc:
+            raise ExtractionError(explain(exc)) from exc
 
     async def probe_async(self, url: str) -> VideoMetadata:
         return await asyncio.to_thread(self.probe, url)
@@ -549,7 +568,10 @@ class Downloader:
         opts["skip_unavailable_fragments"] = False
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
+                if selector.startswith("html5-") and supports_page(url) and self.allow_adult:
+                    info = ydl.process_ie_result(self._public_page(url), download=True)
+                else:
+                    info = ydl.extract_info(url, download=True)
                 self._check_cancel(cancel_event)
                 path = self._output_file(outdir, info or {}, ydl)
                 if not info:
@@ -588,8 +610,8 @@ class Downloader:
             text = str(exc).lower()
             if any(word in text for word in ("max_filesize", "file too large", "filesize", "حجم")):
                 raise FileTooLarge("حجم فایل از حد مجاز بیشتر است") from exc
-            log.warning("download failed (%s)", type(exc).__name__)
-            raise ExtractionError(public_error(exc)) from exc
+            log.warning("download failed code=%s", category(exc))
+            raise ExtractionError(explain(exc)) from exc
         except (OSError, ValueError, FFmpegError) as exc:
             log.warning("download failed (%s)", type(exc).__name__)
             if isinstance(exc, FFmpegError):
@@ -656,3 +678,15 @@ class Downloader:
         for cls in yt_dlp.list_extractor_classes():
             result.append({"name": str(getattr(cls, "IE_NAME", cls.__name__)), "key": str(getattr(cls, "IE_NAME", cls.__name__))})
         return sorted(result, key=lambda x: x["name"].lower())
+
+
+def scoped_engine(engine, settings, user_id, chat_id):
+    """Never use an operator's authenticated session for a public request."""
+    if not getattr(engine, "cookies_file", ""):
+        return engine
+    if user_id and user_id == chat_id and user_id in settings.admin_ids:
+        return engine
+    from copy import copy
+    anonymous = copy(engine)
+    anonymous.cookies_file = ""
+    return anonymous

@@ -18,7 +18,7 @@ from typing import Any
 
 from .config import Settings
 from .database import Database
-from .downloader import DownloadCancelled, Downloader, ExtractionError, FileTooLarge
+from .downloader import scoped_engine, DownloadCancelled, Downloader, ExtractionError, FileTooLarge
 from .logging_utils import configure_logging
 from .models import DownloadResult, FormatOption, Job, UserSettings, VideoMetadata
 from .rich_ui import Button, RichMessageBuilder as ui, Screen, button, esc
@@ -316,10 +316,12 @@ class SilentDLBot:
             await self._save(job)
             await self._edit_job(job, status_screen(job))
             if self.worker_client is None:
-                metadata = await self.downloader.probe_async(job.url)
+                metadata = await scoped_engine(self.downloader, self.settings, job.user_id, job.chat_id).probe_async(job.url)
             else:
                 try:
-                    reply = await self.worker_client.request("POST", "/api/v1/probe", {"url": job.url})
+                    reply = await self.worker_client.request("POST", "/api/v1/probe", {
+                        "url": job.url, "user_id": job.user_id, "chat_id": job.chat_id,
+                    })
                 except (httpx.HTTPError, WorkerAPIError) as exc:
                     raise ExtractionError("بررسی لینک در Altare انجام نشد. نسخه و تنظیمات اتصال هر دو سرویس را بررسی کنید.") from exc
                 if reply.get("error"):
@@ -516,7 +518,7 @@ class SilentDLBot:
             job.status = "downloading"
             await self._save(job)
             await self._edit_job(job, status_screen(job, metadata))
-            result = await self.downloader.download_async(
+            result = await scoped_engine(self.downloader, self.settings, job.user_id, job.chat_id).download_async(
                 job.url, tmp, option,
                 on_progress=on_progress, cancel_event=job.cancel_event,
                 audio_format=str(selected.get("audio_format") or "original"),
@@ -1114,7 +1116,7 @@ class SilentDLBot:
         fmt = "vtt" if "vtt" in subtitle.formats and "srt" not in subtitle.formats else "srt"
         try:
             with tempfile.TemporaryDirectory(prefix="subtitle_", dir=self.settings.temp_directory) as tmp:
-                path = await self.downloader.download_subtitle(job.url, subtitle.language, Path(tmp), fmt)
+                path = await scoped_engine(self.downloader, self.settings, job.user_id, job.chat_id).download_subtitle(job.url, subtitle.language, Path(tmp), fmt)
                 await self.api.send_document(job.chat_id, path, path.name, caption=f"💬 {metadata.title} • {subtitle.language}")
             await self._edit_callback(callback, prompt_screen("✅ زیرنویس ارسال شد", f"زیرنویس {subtitle.language} ({fmt.upper()}) برای شما ارسال شد."))
         except Exception as exc:

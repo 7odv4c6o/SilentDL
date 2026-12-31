@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 
 from .config import Settings
-from .downloader import DownloadCancelled, Downloader, FileTooLarge
+from .downloader import scoped_engine, DownloadCancelled, Downloader, FileTooLarge
 from .logging_utils import configure_logging
 from .models import DownloadResult, FormatOption, Job, UserSettings, VideoMetadata
 from .security import public_error, sanitize_log_value, url_syntax, validate_url_async
@@ -114,7 +114,8 @@ class AltareWorker:
         async with self.semaphore:
             try:
                 url = await validate_url_async(payload.get("url", ""), allow_adult=self.settings.enable_adult_sources)
-                metadata = await self.downloader.probe_async(url)
+                engine = scoped_engine(self.downloader, self.settings, payload.get("user_id"), payload.get("chat_id"))
+                metadata = await engine.probe_async(url)
                 return {"metadata": asdict(metadata)}
             except Exception as exc:
                 log.warning("worker probe failed (%s)", type(exc).__name__)
@@ -197,7 +198,7 @@ class AltareWorker:
 
         with tempfile.TemporaryDirectory(prefix=f"remote_{job.id}_", dir=self.settings.temp_directory) as tmp_name:
             tmp = Path(tmp_name)
-            result = await self.downloader.download_async(
+            result = await scoped_engine(self.downloader, self.settings, job.user_id, job.chat_id).download_async(
                 job.url,
                 tmp,
                 option,
